@@ -41,7 +41,9 @@ object WebUi:
       |    button.danger { background: #ef4444; color: #fff; border-color: #ef4444; }
       |    button.icon-btn { padding: .25rem .5rem; font-size: 1rem; line-height: 1; border: 1px solid #8884;
       |                      background: transparent; border-radius: .4rem; }
+      |    button.icon-btn.small { padding: .15rem .4rem; font-size: .85rem; }
       |    button.icon-btn:hover { background: #8882; }
+      |    .row-actions { display: inline-flex; gap: .3rem; align-items: center; }
       |    table { width: 100%; border-collapse: collapse; font-size: .9rem; }
       |    th, td { text-align: left; padding: .4rem .5rem; border-bottom: 1px solid #8883; vertical-align: top; }
       |    th { position: sticky; top: 0; background: Canvas; }
@@ -243,8 +245,12 @@ object WebUi:
       |          '<td>' + esc(t.title) + '</td><td>' + esc(t.artist) + '</td><td>' + esc(t.album) + '</td>' +
       |          '<td>' + (t.type === 'video' ? '🎬' : '🎵') + ' ' + esc(t.type) + '</td>' +
       |          '<td><span class="status">' + esc(t.status) + '</span></td>' +
-      |          '<td><button class="icon-btn" title="Edit">✏️</button></td>';
-      |        tr.querySelector('.icon-btn').onclick = () => openEditor(t);
+      |          '<td><span class="row-actions">' +
+      |            '<button class="icon-btn small row-download" title="Download fetched file" aria-label="Download fetched file">⬇</button>' +
+      |            '<button class="icon-btn row-edit" title="Edit" aria-label="Edit">✏️</button>' +
+      |          '</span></td>';
+      |        tr.querySelector('.row-download').onclick = () => downloadTrack(t.id);
+      |        tr.querySelector('.row-edit').onclick = () => openEditor(t);
       |        rows.appendChild(tr);
       |      }
       |    }
@@ -385,15 +391,32 @@ object WebUi:
       |      }
       |    }
       |
+      |    // Check availability first so a missing file shows a message instead of
+      |    // navigating the user to a 404 response.
+      |    async function downloadTrack(trackId) {
+      |      try {
+      |        const res = await fetch('/tracks/' + trackId + '/media');
+      |        if (!res.ok) throw new Error(await res.text());
+      |        const info = await res.json();
+      |        if (!info.available) {
+      |          msg('No fetched file for this track yet — run Fetch first.', 'err');
+      |          return;
+      |        }
+      |        // Server sends Content-Disposition: attachment, so the browser saves
+      |        // it without navigating away from the UI.
+      |        const a = document.createElement('a');
+      |        a.href = info.url || ('/tracks/' + trackId + '/download');
+      |        document.body.appendChild(a);
+      |        a.click();
+      |        a.remove();
+      |      } catch (e) {
+      |        msg('Download failed: ' + (e.message || e), 'err');
+      |      }
+      |    }
+      |
       |    function downloadFile() {
       |      if (!current) return;
-      |      // Server sends Content-Disposition: attachment, so the browser saves it
-      |      // without navigating away from the UI.
-      |      const a = document.createElement('a');
-      |      a.href = '/tracks/' + current.id + '/download';
-      |      document.body.appendChild(a);
-      |      a.click();
-      |      a.remove();
+      |      downloadTrack(current.id);
       |    }
       |
       |    // After queuing a fetch, poll until the file exists (or 30 minutes pass),
