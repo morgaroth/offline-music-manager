@@ -100,6 +100,11 @@ object WebUi:
       |        <option value="deleted">deleted</option>
       |      </select>
       |      <button class="primary" onclick="search()">Search</button>
+      |      <div class="bar-right">
+      |        <button id="search-prev" class="icon-btn" onclick="changeSearchPage(-1)" title="Previous page" disabled>‹</button>
+      |        <span id="search-page" class="pager-label">1 / 1</span>
+      |        <button id="search-next" class="icon-btn" onclick="changeSearchPage(1)" title="Next page" disabled>›</button>
+      |      </div>
       |    </div>
       |    <table>
       |      <thead><tr><th>Title</th><th>Artist</th><th>Album</th><th>Type</th><th>Status</th><th></th></tr></thead>
@@ -222,18 +227,45 @@ object WebUi:
       |    }
       |
       |    // ---- Search ----
+      |    const SEARCH_PAGE_SIZE = 30;
+      |    let searchRows = [];
+      |    let searchSeq = 0;
+      |    let searchPage = 1;
+      |
       |    async function search() {
-      |      const q = val('q'), status = val('statusFilter');
-      |      const params = new URLSearchParams();
-      |      if (q) params.set('q', q);
-      |      if (status) params.set('status', status);
+      |      const q = val('q').toLowerCase(), status = val('statusFilter');
+      |      searchPage = 1;
+      |      const seq = ++searchSeq;
       |      msg('Searching...');
       |      try {
-      |        const res = await fetch('/tracks?' + params.toString());
-      |        const tracks = await res.json();
-      |        renderRows(tracks);
+      |        // Fetch the full list and filter here: /tracks?q= is capped at 10
+      |        // rows, which would make 30-row paging impossible.
+      |        const res = await fetch('/tracks');
+      |        let tracks = await res.json();
+      |        if (status) tracks = tracks.filter(t => t.status === status);
+      |        if (q) tracks = tracks.filter(t =>
+      |          [t.url, t.title, t.artist, t.album, t.status].some(v => (v || '').toLowerCase().includes(q)));
+      |        if (seq !== searchSeq) return; // a newer search won
+      |        searchRows = tracks;
+      |        renderSearchPage();
       |        msg(tracks.length + ' result(s)', 'ok');
       |      } catch (e) { msg('Search failed: ' + e, 'err'); }
+      |    }
+      |
+      |    function changeSearchPage(delta) {
+      |      searchPage += delta;
+      |      renderSearchPage();
+      |    }
+      |
+      |    function renderSearchPage() {
+      |      const total = searchRows.length;
+      |      const pages = Math.max(1, Math.ceil(total / SEARCH_PAGE_SIZE));
+      |      searchPage = Math.min(Math.max(1, searchPage), pages);
+      |      const start = (searchPage - 1) * SEARCH_PAGE_SIZE;
+      |      document.getElementById('search-page').textContent = searchPage + ' / ' + pages;
+      |      document.getElementById('search-prev').disabled = searchPage <= 1;
+      |      document.getElementById('search-next').disabled = searchPage >= pages;
+      |      renderRows(searchRows.slice(start, start + SEARCH_PAGE_SIZE));
       |    }
       |
       |    function renderRows(tracks) {
