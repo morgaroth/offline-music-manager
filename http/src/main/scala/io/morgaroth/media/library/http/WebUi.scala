@@ -74,6 +74,8 @@ object WebUi:
       |    .chip { font-size: .78rem; padding: .15rem .5rem; border-radius: 1rem; border: 1px solid #8884; }
       |    .chip.pending { background: #94a3b833; } .chip.running { background: #3b82f633; }
       |    .chip.done { background: #22c55e33; } .chip.errored { background: #ef444433; }
+      |    .bar-right { margin-left: auto; display: flex; gap: .35rem; align-items: center; }
+      |    .pager-label { font-size: .8rem; opacity: .65; min-width: 3.5rem; text-align: center; }
       |  </style>
       |</head>
       |<body>
@@ -176,6 +178,11 @@ object WebUi:
       |      </select>
       |      <button class="primary" onclick="enqueueFetch()">Fetch</button>
       |      <span class="muted">Enqueues matching <b>final</b> tracks.</span>
+      |      <div class="bar-right">
+      |        <button id="fq-prev" class="icon-btn" onclick="changePreviewPage(-1)" title="Previous page" disabled>‹</button>
+      |        <span id="fq-page" class="pager-label">1 / 1</span>
+      |        <button id="fq-next" class="icon-btn" onclick="changePreviewPage(1)" title="Next page" disabled>›</button>
+      |      </div>
       |    </div>
       |
       |    <!-- Preview of what the filters match (final tracks are the ones that enqueue). -->
@@ -510,35 +517,69 @@ object WebUi:
       |    }
       |
       |    // ---- Fetch queue ----
+      |    const FQ_PAGE_SIZE = 30;
       |    let previewTimer = null;
+      |    let previewRows = [];
+      |    let previewSeq = 0;
+      |    let fqPage = 1;
+      |
       |    function previewFetch() {
-      |      // debounce rapid typing
+      |      // A new filter starts at page 1; invalidate any in-flight request.
+      |      fqPage = 1;
+      |      previewSeq++;
       |      clearTimeout(previewTimer);
       |      previewTimer = setTimeout(doPreview, 250);
       |    }
+      |
       |    async function doPreview() {
-      |      const q = val('fq-q'), type = val('fq-type');
-      |      const params = new URLSearchParams();
-      |      if (q) params.set('q', q);
+      |      const q = val('fq-q').toLowerCase(), type = val('fq-type');
+      |      const seq = ++previewSeq;
       |      try {
-      |        const res = await fetch('/tracks?' + params.toString());
+      |        // Fetch the full list and filter here: /tracks?q= is capped at 10
+      |        // rows, which would make 30-row paging impossible.
+      |        const res = await fetch('/tracks');
       |        let tracks = await res.json();
       |        if (type) tracks = tracks.filter(t => t.type === type);
-      |        const finalCount = tracks.filter(t => t.status === 'final').length;
-      |        document.getElementById('fq-preview-head').innerHTML =
-      |          tracks.length + ' match(es), <b>' + finalCount + ' final</b> will be enqueued';
-      |        const body = document.getElementById('fq-preview');
-      |        body.innerHTML = '';
-      |        for (const t of tracks) {
-      |          const tr = document.createElement('tr');
-      |          if (t.status !== 'final') tr.style.opacity = '.45';
-      |          tr.innerHTML =
-      |            '<td>' + esc(t.title) + '</td><td>' + esc(t.artist) + '</td>' +
-      |            '<td>' + (t.type === 'video' ? '🎬' : '🎵') + ' ' + esc(t.type) + '</td>' +
-      |            '<td><span class="status">' + esc(t.status) + '</span></td>';
-      |          body.appendChild(tr);
-      |        }
+      |        if (q) tracks = tracks.filter(t =>
+      |          [t.url, t.title, t.artist, t.album].some(v => (v || '').toLowerCase().includes(q)));
+      |        if (seq !== previewSeq) return; // a newer filter request won
+      |        previewRows = tracks;
+      |        renderPreviewPage();
       |      } catch (e) { /* preview is best-effort */ }
+      |    }
+      |
+      |    function changePreviewPage(delta) {
+      |      fqPage += delta;
+      |      renderPreviewPage();
+      |    }
+      |
+      |    function renderPreviewPage() {
+      |      const total = previewRows.length;
+      |      const finalCount = previewRows.filter(t => t.status === 'final').length;
+      |      const pages = Math.max(1, Math.ceil(total / FQ_PAGE_SIZE));
+      |      fqPage = Math.min(Math.max(1, fqPage), pages);
+      |      const start = (fqPage - 1) * FQ_PAGE_SIZE;
+      |      const pageRows = previewRows.slice(start, start + FQ_PAGE_SIZE);
+      |
+      |      const range = total === 0 ? '0' : (start + 1) + '–' + Math.min(start + FQ_PAGE_SIZE, total);
+      |      document.getElementById('fq-preview-head').innerHTML =
+      |        total + ' match(es), <b>' + finalCount + ' final</b> will be enqueued' +
+      |        (total > FQ_PAGE_SIZE ? ' — showing ' + range : '');
+      |      document.getElementById('fq-page').textContent = fqPage + ' / ' + pages;
+      |      document.getElementById('fq-prev').disabled = fqPage <= 1;
+      |      document.getElementById('fq-next').disabled = fqPage >= pages;
+      |
+      |      const body = document.getElementById('fq-preview');
+      |      body.innerHTML = '';
+      |      for (const t of pageRows) {
+      |        const tr = document.createElement('tr');
+      |        if (t.status !== 'final') tr.style.opacity = '.45';
+      |        tr.innerHTML =
+      |          '<td>' + esc(t.title) + '</td><td>' + esc(t.artist) + '</td>' +
+      |          '<td>' + (t.type === 'video' ? '🎬' : '🎵') + ' ' + esc(t.type) + '</td>' +
+      |          '<td><span class="status">' + esc(t.status) + '</span></td>';
+      |        body.appendChild(tr);
+      |      }
       |    }
       |
       |    async function enqueueFetch() {
