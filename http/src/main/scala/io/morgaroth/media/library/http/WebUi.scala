@@ -138,6 +138,7 @@ object WebUi:
       |        <div class="hint">Comma-separated playlist names.</div>
       |      </div>
       |      <div class="actions">
+      |        <button id="btn-download" onclick="downloadFile()" disabled title="No fetched file yet">⬇ Download file</button>
       |        <button id="btn-fetch" onclick="doFetch()" title="Only available for final tracks">Fetch now</button>
       |        <button onclick="reloadCurrent()">Reload</button>
       |        <button class="danger" onclick="deleteTrack()">Delete</button>
@@ -192,7 +193,7 @@ object WebUi:
       |      <button onclick="clearErrored()">Clear errored</button>
       |    </div>
       |    <table>
-      |      <thead><tr><th>Title</th><th>Artist</th><th>Type</th><th>Prio</th><th>Status</th><th>Started</th><th>Error</th></tr></thead>
+      |      <thead><tr><th>Title</th><th>Artist</th><th>Type</th><th>Prio</th><th>Status</th><th>Started</th><th>Error</th><th></th></tr></thead>
       |      <tbody id="fq-rows"></tbody>
       |    </table>
       |  </div>
@@ -274,6 +275,7 @@ object WebUi:
       |      document.getElementById('f-volumeChange').value = t.volumeChange ?? '';
       |      document.getElementById('f-playlists').value = (t.playlists || []).join(', ');
       |      populateInfo(t);
+      |      syncDownloadBtn();
       |      showTab('edit');
       |    }
       |
@@ -342,6 +344,72 @@ object WebUi:
       |      const btn = document.getElementById('btn-fetch');
       |      btn.disabled = !isFinal;
       |      btn.title = isFinal ? 'Fetch now' : 'Save as final first';
+      |    }
+      |
+      |    // ---- Fetched file download ----
+      |    let downloadWaitTimer = null;
+      |
+      |    function formatBytes(n) {
+      |      if (n === null || n === undefined) return '';
+      |      const units = ['B', 'KB', 'MB', 'GB'];
+      |      let v = n, i = 0;
+      |      while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+      |      return v.toFixed(i === 0 ? 0 : 1) + ' ' + units[i];
+      |    }
+      |
+      |    // Ask the server whether a fetched file exists; enable Download if it does.
+      |    async function syncDownloadBtn() {
+      |      const btn = document.getElementById('btn-download');
+      |      if (!current) { btn.disabled = true; btn.title = 'No fetched file yet'; return; }
+      |      const trackId = current.id;
+      |      btn.disabled = true;
+      |      btn.title = 'Checking for a fetched file...';
+      |      try {
+      |        const res = await fetch('/tracks/' + trackId + '/media');
+      |        if (!res.ok) throw new Error(await res.text());
+      |        const info = await res.json();
+      |        if (!current || current.id !== trackId) return; // selection changed meanwhile
+      |        btn.disabled = !info.available;
+      |        btn.title = info.available
+      |          ? 'Download ' + info.fileName + ' (' + formatBytes(info.size) + ')'
+      |          : 'No fetched file yet — run Fetch first';
+      |      } catch (e) {
+      |        btn.title = 'Could not check for a fetched file';
+      |      }
+      |    }
+      |
+      |    function downloadFile() {
+      |      if (!current) return;
+      |      // Server sends Content-Disposition: attachment, so the browser saves it
+      |      // without navigating away from the UI.
+      |      const a = document.createElement('a');
+      |      a.href = '/tracks/' + current.id + '/download';
+      |      document.body.appendChild(a);
+      |      a.click();
+      |      a.remove();
+      |    }
+      |
+      |    // After queuing a fetch, poll until the file exists (or 30 minutes pass),
+      |    // then enable Download without requiring a manual Reload.
+      |    function waitForDownload(trackId) {
+      |      clearInterval(downloadWaitTimer);
+      |      const deadline = Date.now() + 30 * 60 * 1000;
+      |      downloadWaitTimer = setInterval(async () => {
+      |        if (!current || current.id !== trackId || Date.now() > deadline) {
+      |          clearInterval(downloadWaitTimer);
+      |          return;
+      |        }
+      |        try {
+      |          const res = await fetch('/tracks/' + trackId + '/media');
+      |          if (!res.ok) return;
+      |          const info = await res.json();
+      |          if (info.available) {
+      |            clearInterval(downloadWaitTimer);
+      |            syncDownloadBtn();
+      |            msg('Fetch complete — the file is ready to download.', 'ok');
+      |          }
+      |        } catch (e) { /* transient; keep polling */ }
+      |      }, 5000);
       |    }
       |
       |    async function reloadCurrent() {
@@ -431,11 +499,13 @@ object WebUi:
       |
       |    async function doFetch() {
       |      if (!current) return;
+      |      const trackId = current.id;
       |      msg('Queuing fetch (high priority)...');
       |      try {
-      |        const res = await fetch('/tracks/' + current.id + '/fetch', { method: 'POST' });
+      |        const res = await fetch('/tracks/' + trackId + '/fetch', { method: 'POST' });
       |        if (!res.ok) throw new Error(await res.text());
-      |        msg('Queued at high priority. Watch the Fetch tab for progress.', 'ok');
+      |        msg('Queued at high priority. Download will enable when the file is ready.', 'ok');
+      |        waitForDownload(trackId);
       |      } catch (e) { msg('Fetch failed: ' + e, 'err'); }
       |    }
       |
@@ -518,7 +588,10 @@ object WebUi:
       |          '<td>' + (it.priority > 0 ? '⬆ ' + it.priority : it.priority) + '</td>' +
       |          '<td><span class="chip ' + esc(it.status) + '">' + esc(it.status) + '</span></td>' +
       |          '<td class="muted">' + esc(it.startedAt ? it.startedAt.replace("T"," ").slice(0,19) : "") + '</td>' +
-      |          '<td class="err" style="font-size:.75rem">' + esc(it.error || "") + '</td>';
+      |          '<td class="err" style="font-size:.75rem">' + esc(it.error || "") + '</td>' +
+      |          '<td>' + (it.status === 'done'
+      |            ? '<a class="btn-link" href="/tracks/' + encodeURIComponent(it.trackId) + '/download">⬇ Download</a>'
+      |            : '') + '</td>';
       |        rows.appendChild(tr);
       |      }
       |    }

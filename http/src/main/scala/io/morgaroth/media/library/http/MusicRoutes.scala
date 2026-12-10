@@ -88,6 +88,37 @@ class MusicRoutes(storage: ZioTracksStorageService, serverConfig: ServerConfig, 
         storage.getById(id).map(trackResponse).orElseFail(Response.notFound(s"track $id"))
       },
 
+      // Fetched-file availability for a track (drives the Download button).
+      Method.GET / "tracks" / uuid("id") / "media" -> handler { (id: UUID, _: Request) =>
+        (for
+          track <- storage.getById(id).mapError(_ => Response.notFound(s"track $id"))
+          found = MediaFiles.find(track, serverConfig)
+        yield json(Json.obj(
+          "available" -> found.isDefined.asJson,
+          "fileName" -> found.map(_.fileName).asJson,
+          "size" -> found.map(_.size).asJson,
+          "url" -> found.map(_ => s"/tracks/$id/download").asJson,
+        )))
+      },
+
+      // Stream the fetched file to the browser as an attachment.
+      Method.GET / "tracks" / uuid("id") / "download" -> handler { (id: UUID, _: Request) =>
+        (for
+          track <- storage.getById(id).mapError(_ => Response.notFound(s"track $id"))
+          fetched <- ZIO.fromOption(MediaFiles.find(track, serverConfig))
+            .orElseFail(Response.notFound(s"track $id has no fetched file yet"))
+          body <- Body.fromFile(fetched.file)
+        yield Response(
+          status = Status.Ok,
+          headers = Headers(
+            Header.ContentType(MediaType.application.`octet-stream`),
+            Header.ContentLength(fetched.size),
+            Header.Custom("Content-Disposition", MediaFiles.contentDisposition(fetched.fileName)),
+          ),
+          body = body,
+        ))
+      },
+
       // Hard-delete a track.
       Method.DELETE / "tracks" / uuid("id") -> handler { (id: UUID, _: Request) =>
         storage.delete(id)
