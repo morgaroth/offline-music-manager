@@ -3,7 +3,7 @@ package io.morgaroth.media.library.storage
 import com.typesafe.scalalogging.LazyLogging
 import zio.*
 
-import java.sql.{Connection, ResultSet, Timestamp}
+import java.sql.{Connection, ResultSet}
 import java.time.ZoneOffset
 import java.util.UUID
 import javax.sql.DataSource
@@ -33,15 +33,19 @@ class FetchQueuePostgres(ds: DataSource) extends FetchQueueService with LazyLogg
   override def enqueue(trackIds: Vector[UUID], priority: Int): Task[Int] = withConnection: conn =>
     // Idempotent per track. If already queued, raise its priority to the greater
     // of old/new (so "Fetch now" bumps a track already enqueued by the batch).
+    val cleanup_cmd = conn.prepareStatement("""DELETE FROM fetch_queue WHERE track_id = ? AND status in ('done', 'errored')""".stripMargin)
+
     val sql =
       """INSERT INTO fetch_queue (track_id, status, priority) VALUES (?, 'pending', ?)
-        |ON CONFLICT (track_id) DO UPDATE SET priority = GREATEST(fetch_queue.priority, EXCLUDED.priority)""".stripMargin
-    val ps = conn.prepareStatement(sql)
+        |ON CONFLICT (track_id) DO UPDATE SET priority = GREATEST(fetch_queue.priority, EXCLUDED.priority), status = 'pending'""".stripMargin
+    val insert_ps = conn.prepareStatement(sql)
     var added = 0
     trackIds.foreach: tid =>
-      ps.setObject(1, tid)
-      ps.setInt(2, priority)
-      added += ps.executeUpdate()
+      cleanup_cmd.setObject(1, tid)
+      cleanup_cmd.executeUpdate()
+      insert_ps.setObject(1, tid)
+      insert_ps.setInt(2, priority)
+      added += insert_ps.executeUpdate()
     added
 
   override def claimPending(n: Int): Task[Vector[(UUID, UUID)]] = withConnection: conn =>
@@ -64,7 +68,8 @@ class FetchQueuePostgres(ds: DataSource) extends FetchQueueService with LazyLogg
 
   override def countRunning: Task[Int] = withConnection: conn =>
     val rs = conn.prepareStatement("SELECT count(*) FROM fetch_queue WHERE status = 'running'").executeQuery()
-    rs.next(); rs.getInt(1)
+    rs.next();
+    rs.getInt(1)
 
   override def markDone(queueId: UUID): Task[Unit] = withConnection: conn =>
     val ps = conn.prepareStatement("UPDATE fetch_queue SET status = 'done', error = NULL WHERE id = ?")
@@ -85,7 +90,7 @@ class FetchQueuePostgres(ds: DataSource) extends FetchQueueService with LazyLogg
       FetchStatus.byDbRepr.get(rs.getString(1)) match
         case Some(FetchStatus.Pending) => p = c
         case Some(FetchStatus.Running) => r = c
-        case Some(FetchStatus.Done)    => d = c
+        case Some(FetchStatus.Done) => d = c
         case Some(FetchStatus.Errored) => e = c
         case None => ()
     FetchQueueStats(p, r, d, e)
@@ -107,7 +112,9 @@ class FetchQueuePostgres(ds: DataSource) extends FetchQueueService with LazyLogg
     ps.executeUpdate()
 
   override def clearDone: Task[Int] = withConnection(deleteWhereStatus(_, "done"))
+
   override def clearPending: Task[Int] = withConnection(deleteWhereStatus(_, "pending"))
+
   override def clearErrored: Task[Int] = withConnection(deleteWhereStatus(_, "errored"))
 
   override def resetRunningToPending: Task[Int] = withConnection: conn =>
