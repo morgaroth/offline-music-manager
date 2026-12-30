@@ -64,6 +64,7 @@ object WebUi:
       |    .info-actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: .6rem; }
       |    .btn-link { display: inline-block; padding: .5rem .6rem; border: 1px solid #8884; border-radius: .4rem;
       |                text-decoration: none; }
+      |    .btn-link.small { padding: .15rem .4rem; font-size: .85rem; line-height: 1; }
       |    .thumb { width: 100%; border-radius: .5rem; border: 1px solid #8883; display: block; margin-bottom: .6rem; }
       |    .meta { font-size: .85rem; line-height: 1.6; margin-bottom: .6rem; }
       |    .meta .k { opacity: .6; display: inline-block; min-width: 90px; }
@@ -92,7 +93,7 @@ object WebUi:
       |  <!-- ===== Search tab ===== -->
       |  <div id="panel-search" class="panel active">
       |    <div class="bar">
-      |      <input id="q" placeholder="Search artist, title, url..." size="30" />
+      |      <input id="q" placeholder="Search artist, title, url..." size="30" onkeydown="if (event.key === 'Enter') { event.preventDefault(); search(); }" />
       |      <select id="statusFilter">
       |        <option value="">any status</option>
       |        <option value="draft">draft</option>
@@ -115,7 +116,7 @@ object WebUi:
       |  <!-- ===== Edit tab ===== -->
       |  <div id="panel-edit" class="panel">
       |    <div class="bar">
-      |      <input id="addUrl" placeholder="Add track by URL..." size="30" />
+      |      <input id="addUrl" placeholder="Add track by URL..." size="30" onkeydown="if (event.key === 'Enter') { event.preventDefault(); addTrack(); }" />
       |      <button class="primary" onclick="addTrack()">Add</button>
       |    </div>
       |    <div id="editEmpty" class="muted">No track selected. Pick one from the Search tab, or add one by URL above.</div>
@@ -177,7 +178,7 @@ object WebUi:
       |  <!-- ===== Fetch tab ===== -->
       |  <div id="panel-fetch" class="panel">
       |    <div class="bar">
-      |      <input id="fq-q" placeholder="Filter by name (optional)..." size="28" oninput="previewFetch()" />
+      |      <input id="fq-q" placeholder="Filter by name (optional)..." size="28" oninput="previewFetch()" onkeydown="if (event.key === 'Enter') { event.preventDefault(); previewFetchNow(); }" />
       |      <select id="fq-type" onchange="previewFetch()">
       |        <option value="">any type</option>
       |        <option value="music">music</option>
@@ -195,7 +196,7 @@ object WebUi:
       |    <!-- Preview of what the filters match (final tracks are the ones that enqueue). -->
       |    <div id="fq-preview-head" class="muted" style="margin:.3rem 0"></div>
       |    <table>
-      |      <thead><tr><th>Title</th><th>Artist</th><th>Type</th><th>Status</th></tr></thead>
+      |      <thead><tr><th>Title</th><th>Artist</th><th>Type</th><th>Status</th><th></th></tr></thead>
       |      <tbody id="fq-preview"></tbody>
       |    </table>
       |
@@ -217,7 +218,8 @@ object WebUi:
       |    let queueTimer = null;
       |
       |    const msg = (t, cls) => { const e = document.getElementById('msg'); e.textContent = t; e.className = 'msg ' + (cls || ''); };
-      |    const esc = s => (s ?? '').toString().replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      |    const esc = s => (s ?? '').toString().replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+      |      .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
       |    const val = id => document.getElementById(id).value.trim();
       |
       |    function showTab(name) {
@@ -302,6 +304,14 @@ object WebUi:
       |    }
       |
       |    // ---- Edit ----
+      |    async function editTrack(trackId) {
+      |      try {
+      |        const res = await fetch('/tracks/' + encodeURIComponent(trackId));
+      |        if (!res.ok) throw new Error(await res.text());
+      |        openEditor(await res.json());
+      |      } catch (e) { msg('Could not load track: ' + (e.message || e), 'err'); }
+      |    }
+      |
       |    function openEditor(t) {
       |      current = t;
       |      document.getElementById('editEmpty').style.display = 'none';
@@ -559,16 +569,29 @@ object WebUi:
       |      } catch (e) { msg('Delete failed: ' + e, 'err'); }
       |    }
       |
+      |    async function queueFetch(trackId) {
+      |      const res = await fetch('/tracks/' + encodeURIComponent(trackId) + '/fetch', { method: 'POST' });
+      |      if (!res.ok) throw new Error(await res.text());
+      |    }
+      |
       |    async function doFetch() {
       |      if (!current) return;
       |      const trackId = current.id;
       |      msg('Queuing fetch (high priority)...');
       |      try {
-      |        const res = await fetch('/tracks/' + trackId + '/fetch', { method: 'POST' });
-      |        if (!res.ok) throw new Error(await res.text());
+      |        await queueFetch(trackId);
       |        msg('Queued at high priority. Download will enable when the file is ready.', 'ok');
       |        waitForDownload(trackId);
-      |      } catch (e) { msg('Fetch failed: ' + e, 'err'); }
+      |      } catch (e) { msg('Fetch failed: ' + (e.message || e), 'err'); }
+      |    }
+      |
+      |    async function fetchTrackFromPreview(trackId) {
+      |      msg('Queuing fetch (high priority)...');
+      |      try {
+      |        await queueFetch(trackId);
+      |        msg('Queued at high priority.', 'ok');
+      |        refreshQueue();
+      |      } catch (e) { msg('Fetch failed: ' + (e.message || e), 'err'); }
       |    }
       |
       |    // ---- Fetch queue ----
@@ -584,6 +607,14 @@ object WebUi:
       |      previewSeq++;
       |      clearTimeout(previewTimer);
       |      previewTimer = setTimeout(doPreview, 250);
+      |    }
+      |
+      |    function previewFetchNow() {
+      |      // Enter in the filter box skips the debounce and searches immediately.
+      |      fqPage = 1;
+      |      previewSeq++;
+      |      clearTimeout(previewTimer);
+      |      doPreview();
       |    }
       |
       |    async function doPreview() {
@@ -628,11 +659,21 @@ object WebUi:
       |      body.innerHTML = '';
       |      for (const t of pageRows) {
       |        const tr = document.createElement('tr');
-      |        if (t.status !== 'final') tr.style.opacity = '.45';
+      |        const canFetch = t.status === 'final';
+      |        if (!canFetch) tr.style.opacity = '.45';
       |        tr.innerHTML =
       |          '<td>' + esc(t.title) + '</td><td>' + esc(t.artist) + '</td>' +
       |          '<td>' + (t.type === 'video' ? '🎬' : '🎵') + ' ' + esc(t.type) + '</td>' +
-      |          '<td><span class="status">' + esc(t.status) + '</span></td>';
+      |          '<td><span class="status">' + esc(t.status) + '</span></td>' +
+      |          '<td><span class="row-actions">' +
+      |            '<button class="icon-btn small row-edit" title="Edit" aria-label="Edit">✏️ Edit</button>' +
+      |            '<button class="icon-btn small row-fetch" title="' +
+      |              (canFetch ? 'Fetch this track now' : 'Only final tracks can be fetched') +
+      |              '" aria-label="Fetch"' + (canFetch ? '' : ' disabled') + '>▶ Fetch</button>' +
+      |          '</span></td>';
+      |        tr.querySelector('.row-edit').onclick = () => openEditor(t);
+      |        const fetchBtn = tr.querySelector('.row-fetch');
+      |        if (canFetch) fetchBtn.onclick = () => fetchTrackFromPreview(t.id);
       |        body.appendChild(tr);
       |      }
       |    }
@@ -665,6 +706,13 @@ object WebUi:
       |      } catch (e) { /* ignore transient errors */ }
       |    }
       |
+      |    // Extract the first http(s) URL from an error message, if any.
+      |    function firstUrl(text) {
+      |      if (!text) return null;
+      |      const m = String(text).match(/https?:\/\/[^\s<>"']+/i);
+      |      return m ? m[0].replace(/[).,;:\]]+$/, '') : null;
+      |    }
+      |
       |    function renderQueue(data) {
       |      const s = data.stats;
       |      document.getElementById('fq-stats').innerHTML =
@@ -677,6 +725,18 @@ object WebUi:
       |      rows.innerHTML = '';
       |      for (const it of data.items) {
       |        const tr = document.createElement('tr');
+      |        const isErrored = it.status === 'errored';
+      |        const errUrl = isErrored ? firstUrl(it.error) : null;
+      |        let actions = '';
+      |        if (it.status === 'done') {
+      |          actions += '<a class="btn-link small" href="/tracks/' + encodeURIComponent(it.trackId) + '/download">⬇ Download</a>';
+      |        }
+      |        if (isErrored) {
+      |          if (errUrl) {
+      |            actions += '<a class="btn-link small row-open-link" href="' + esc(errUrl) + '" target="_blank" rel="noopener noreferrer" title="Open error link in a new tab">🔗 Link</a>';
+      |          }
+      |          actions += '<button class="icon-btn small row-edit" title="Edit track" aria-label="Edit">✏️ Edit</button>';
+      |        }
       |        tr.innerHTML =
       |          '<td>' + esc(it.title) + '</td>' +
       |          '<td>' + esc(it.artist) + '</td>' +
@@ -685,9 +745,9 @@ object WebUi:
       |          '<td><span class="chip ' + esc(it.status) + '">' + esc(it.status) + '</span></td>' +
       |          '<td class="muted">' + esc(it.startedAt ? it.startedAt.replace("T"," ").slice(0,19) : "") + '</td>' +
       |          '<td class="err" style="font-size:.75rem">' + esc(it.error || "") + '</td>' +
-      |          '<td>' + (it.status === 'done'
-      |            ? '<a class="btn-link" href="/tracks/' + encodeURIComponent(it.trackId) + '/download">⬇ Download</a>'
-      |            : '') + '</td>';
+      |          '<td><span class="row-actions">' + actions + '</span></td>';
+      |        const editBtn = tr.querySelector('.row-edit');
+      |        if (editBtn) editBtn.onclick = () => editTrack(it.trackId);
       |        rows.appendChild(tr);
       |      }
       |    }
