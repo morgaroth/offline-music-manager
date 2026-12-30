@@ -312,8 +312,9 @@ object WebUi:
       |      } catch (e) { msg('Could not load track: ' + (e.message || e), 'err'); }
       |    }
       |
-      |    function openEditor(t) {
-      |      current = t;
+      |    // Fill the whole edit form from a track entity (used on open and after
+      |    // every save, since a PATCH can change fields beyond the one edited).
+      |    function fillEditorForm(t) {
       |      document.getElementById('editEmpty').style.display = 'none';
       |      document.getElementById('editForm').style.display = 'block';
       |      document.getElementById('f-id').textContent = t.id;
@@ -329,6 +330,11 @@ object WebUi:
       |      document.getElementById('f-fadeOutSeconds').value = t.fadeOutSeconds ?? '';
       |      document.getElementById('f-volumeChange').value = t.volumeChange ?? '';
       |      document.getElementById('f-playlists').value = (t.playlists || []).join(', ');
+      |    }
+      |
+      |    function openEditor(t) {
+      |      current = t;
+      |      fillEditorForm(t);
       |      populateInfo(t);
       |      syncDownloadBtn();
       |      showTab('edit');
@@ -340,7 +346,7 @@ object WebUi:
       |      return m ? m[1] : null;
       |    }
       |
-      |    function populateInfo(t) {
+      |    function populateInfo(t, clearMeta = true) {
       |      const open = document.getElementById('i-open');
       |      open.href = t.url || '#';
       |      const vid = youtubeId(t.url);
@@ -355,7 +361,7 @@ object WebUi:
       |      }
       |      document.getElementById('i-rawTitle').textContent = t.rawTitle || '(none — fetch to populate)';
       |      document.getElementById('i-rawDesc').textContent = t.rawDescription || '';
-      |      document.getElementById('i-meta').innerHTML = '';
+      |      if (clearMeta) document.getElementById('i-meta').innerHTML = '';
       |    }
       |
       |    async function loadMeta() {
@@ -542,7 +548,13 @@ object WebUi:
       |          try { detail = JSON.parse(text).error || text; } catch (e) {}
       |          throw new Error(detail);
       |        }
-      |        current = JSON.parse(text); // refresh stored track from the response
+      |        const updated = JSON.parse(text);
+      |        current = updated;
+      |        // The PATCH response is the full track. Re-render every field so
+      |        // side effects (e.g. changing URL resets status) are reflected too.
+      |        fillEditorForm(updated);
+      |        populateInfo(updated, id === 'f-url');
+      |        syncDownloadBtn();
       |        el.classList.remove('saving'); el.classList.add('saved');
       |        setTimeout(() => el.classList.remove('saved'), 5000);
       |        msg('Saved ' + spec.path + '.', 'ok');
